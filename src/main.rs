@@ -166,27 +166,21 @@ impl Solver {
                 j = rng.gen_range(0..order.len());
             }
 
-            order.swap(i, j);
-
-            let new_score = self.compute_total_distance(&order, pairs);
-            let delta = new_score as isize - current_score as isize;
-
             // 焼きなまし温度
             let t = t0.powf(1.0 - start_time.elapsed().as_secs_f64() / time_limit)
                 * t1.powf(start_time.elapsed().as_secs_f64() / time_limit);
-
-            let prob = (-delta as f64 / t).exp();
-            let accept = delta <= 0 || rng.gen_bool(prob.min(1.0));
+            let delta = self.compute_swap_delta(&order, pairs, i, j);
+            let accept = delta <= 0 || rng.gen_bool((-delta as f64 / t).exp().min(1.0));
 
             if accept {
-                current_score = new_score;
-                if new_score < best_score {
-                    eprintln!("Update: {}=>{}", best_score, new_score);
-                    best_score = new_score;
+                order.swap(i, j);
+                current_score = (current_score as isize + delta) as usize;
+                if current_score < best_score {
+                    best_score = current_score;
                     best_order = order.clone();
                 }
             } else {
-                order.swap(i, j); // rollback
+                // swapしない（元に戻す必要なし）
             }
         }
 
@@ -219,38 +213,67 @@ impl Solver {
     /// 差分スコアを計算（i番目とj番目をswapしたときの差分）
     fn compute_swap_delta(
         &self,
-        order: &Vec<usize>,
-        pair_list: &[(Pos, Pos, usize)],
+        order: &[usize],
+        pairs: &[CardPair],
         i: usize,
         j: usize,
     ) -> isize {
-        let mut delta = 0isize;
+        let mut affected = vec![i];
+        if i > 0 { affected.push(i - 1); }
+        if i + 1 < order.len() { affected.push(i + 1); }
+        affected.push(j);
+        if j > 0 { affected.push(j - 1); }
+        if j + 1 < order.len() { affected.push(j + 1); }
 
-        let n = order.len();
-        let mut eval = |idx: usize| -> usize {
-            let mut cost = 0;
-            let mut cur = if idx == 0 {
-                (0, 0)
-            } else {
-                let prev = order[idx - 1];
-                let (far, _, _) = pair_list[prev];
-                far
-            };
-            let (far, _, _) = pair_list[order[idx]];
-            cost += dist(cur, far);
-            cur = far;
-            let (_, near, _) = pair_list[order[idx]];
-            cost += dist(cur, near);
-            cost
+        affected.sort_unstable();
+        affected.dedup();
+
+        let mut before = 0;
+        let mut after = 0;
+
+        let mut cur = (0, 0);
+        let mut pos_map = |idx: usize, ord: &[usize]| -> (Pos, Pos) {
+            let pair = &pairs[ord[idx]];
+            (pair.pos1, pair.pos2)
         };
 
-        let before = eval(i) + eval(j);
-        let mut new_order = order.clone();
-        new_order.swap(i, j);
-        let after = eval(i) + eval(j);
+        // 前の位置を記録しておく
+        let mut positions = Vec::new();
+        for &idx in &affected {
+            let (stack_pos, pickup_pos) = pos_map(idx, order);
+            positions.push((idx, stack_pos, pickup_pos));
+        }
 
-        delta = after as isize - before as isize;
-        delta
+        // スコア計算（before）
+        let mut cur = (0, 0);
+        for &idx in affected.iter().rev() {
+            let stack_pos = pairs[order[idx]].pos1;
+            before += dist(cur, stack_pos);
+            cur = stack_pos;
+        }
+        for &idx in affected.iter() {
+            let pickup_pos = pairs[order[idx]].pos2;
+            before += dist(cur, pickup_pos);
+            cur = pickup_pos;
+        }
+
+        // swapしてafter計算
+        let mut new_order = order.to_vec();
+        new_order.swap(i, j);
+
+        let mut cur = (0, 0);
+        for &idx in affected.iter().rev() {
+            let stack_pos = pairs[new_order[idx]].pos1;
+            after += dist(cur, stack_pos);
+            cur = stack_pos;
+        }
+        for &idx in affected.iter() {
+            let pickup_pos = pairs[new_order[idx]].pos2;
+            after += dist(cur, pickup_pos);
+            cur = pickup_pos;
+        }
+
+        after as isize - before as isize
     }
 
     fn ans(&self) {
