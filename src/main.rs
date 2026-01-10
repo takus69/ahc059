@@ -1,0 +1,290 @@
+use proconio::input;
+use itertools::Itertools;
+use std::collections::{HashMap, VecDeque};
+use rand::{thread_rng, Rng};
+use std::time::{Duration, Instant};
+
+type Pos = (usize, usize);
+
+#[derive(Clone, Debug)]
+struct CardPair {
+    id: usize,
+    pos1: Pos,
+    pos2: Pos,
+}
+
+struct StackPlan {
+    id: usize,
+    stack_pos: Pos,
+    pickup_pos: Pos,
+}
+
+fn dist(a: Pos, b: Pos) -> usize {
+    a.0.abs_diff(b.0) + a.1.abs_diff(b.1)
+}
+
+fn move_to(from: Pos, to: Pos) -> (Vec<char>, Vec<Pos>) {
+    let mut ops = Vec::new();
+    let mut path = Vec::new();
+    let mut cur = from;
+    while cur.0 < to.0 {
+        cur.0 += 1;
+        ops.push('D');
+        path.push(cur);
+    }
+    while cur.0 > to.0 {
+        cur.0 -= 1;
+        ops.push('U');
+        path.push(cur);
+    }
+    while cur.1 < to.1 {
+        cur.1 += 1;
+        ops.push('R');
+        path.push(cur);
+    }
+    while cur.1 > to.1 {
+        cur.1 -= 1;
+        ops.push('L');
+        path.push(cur);
+    }
+    
+    (ops, path)
+}
+
+#[derive(Clone)]
+struct Input {
+    n: usize,
+    a: Vec<Vec<usize>>,
+}
+
+impl Input {
+    fn parse_input() -> Self {
+        input! {
+            n: usize,
+            a: [[usize; n]; n],
+        }
+
+        Self { n, a }
+    }
+}
+
+struct Solver {
+    input: Input,
+    ops: Vec<char>,
+    x: usize,
+}
+
+
+impl Solver {
+    fn new(input: &Input) -> Self {
+        Self { input: input.clone(), ops: Vec::new(), x: input.n*input.n }
+    }
+
+    fn solve(&mut self) {
+        let n = self.input.n;
+
+        let board = self.input.a.clone();
+        let mut card_positions: HashMap<usize, Vec<Pos>> = HashMap::new();
+        for i in 0..n {
+            for j in 0..n {
+                card_positions.entry(board[i][j]).or_default().push((i, j));
+            }
+        }
+
+        let mut pairs: Vec<CardPair> = Vec::new();
+        for (&card, pos_list) in &card_positions {
+            let (p1, p2) = (pos_list[0], pos_list[1]);
+            pairs.push(CardPair { id: card, pos1: p1, pos2: p2 });
+        }
+
+        // 焼きなまし
+        let order = self.simulated_annealing(&pairs, 1.9);
+
+        // StackPlan を構築（pos1を積む、pos2を回収と固定）
+        let mut plans = Vec::new();
+        for &i in &order {
+            let pair = &pairs[i];
+            plans.push(StackPlan {
+                id: pair.id,
+                stack_pos: pair.pos1,
+                pickup_pos: pair.pos2,
+            });
+        }
+
+        // 操作列構築
+        let mut ops = Vec::new();
+        let mut deck = VecDeque::new();
+        let mut x = n * n;
+        let mut cur = (0, 0);
+
+        // 積むフェーズ（逆順）
+        for plan in plans.iter().rev() {
+            let (mut move_ops, _) = move_to(cur, plan.stack_pos);
+            ops.append(&mut move_ops);
+            ops.push('Z');
+            deck.push_front(plan.id);
+            cur = plan.stack_pos;
+        }
+
+        // 回収フェーズ（順方向）
+        for plan in &plans {
+            let (mut move_ops, _) = move_to(cur, plan.pickup_pos);
+            ops.append(&mut move_ops);
+            ops.push('Z');
+            assert_eq!(deck.front(), Some(&plan.id));
+            deck.pop_front();
+            x -= 2;
+            cur = plan.pickup_pos;
+        }
+
+        self.ops = ops;
+        self.x = x;
+
+    }
+
+    fn simulated_annealing(&self, pairs: &[CardPair], time_limit: f64) -> Vec<usize> {
+        let start_time = Instant::now();
+        let mut rng = thread_rng();
+
+        let mut order: Vec<usize> = (0..pairs.len()).collect();
+        let mut best_order = order.clone();
+
+        let mut best_score = self.compute_total_distance(&order, pairs);
+        let mut current_score = best_score;
+
+        let t0 = 1e3_f64;
+        let t1 = 1e-1_f64;
+
+        let mut iter = 0;
+        while start_time.elapsed().as_secs_f64() < time_limit {
+            iter += 1;
+
+            // swap 2 indices
+            let i = rng.gen_range(0..order.len());
+            let mut j = rng.gen_range(0..order.len());
+            while j == i {
+                j = rng.gen_range(0..order.len());
+            }
+
+            order.swap(i, j);
+
+            let new_score = self.compute_total_distance(&order, pairs);
+            let delta = new_score as isize - current_score as isize;
+
+            // 焼きなまし温度
+            let t = t0.powf(1.0 - start_time.elapsed().as_secs_f64() / time_limit)
+                * t1.powf(start_time.elapsed().as_secs_f64() / time_limit);
+
+            let prob = (-delta as f64 / t).exp();
+            let accept = delta <= 0 || rng.gen_bool(prob.min(1.0));
+
+            if accept {
+                current_score = new_score;
+                if new_score < best_score {
+                    eprintln!("Update: {}=>{}", best_score, new_score);
+                    best_score = new_score;
+                    best_order = order.clone();
+                }
+            } else {
+                order.swap(i, j); // rollback
+            }
+        }
+
+        eprintln!("SA iterations: {}", iter);
+        best_order
+    }
+
+    /// ペア順序に基づくスコアを計算（移動距離の合計）
+    fn compute_total_distance(&self, order: &[usize], pairs: &[CardPair]) -> usize {
+        let mut total = 0;
+        let mut cur = (0, 0);
+
+        // 積むフェーズ（逆順）
+        for &i in order.iter().rev() {
+            let stack_pos = pairs[i].pos1;
+            total += dist(cur, stack_pos);
+            cur = stack_pos;
+        }
+
+        // 回収フェーズ（順方向）
+        for &i in order.iter() {
+            let pickup_pos = pairs[i].pos2;
+            total += dist(cur, pickup_pos);
+            cur = pickup_pos;
+        }
+
+        total
+    }
+
+    /// 差分スコアを計算（i番目とj番目をswapしたときの差分）
+    fn compute_swap_delta(
+        &self,
+        order: &Vec<usize>,
+        pair_list: &[(Pos, Pos, usize)],
+        i: usize,
+        j: usize,
+    ) -> isize {
+        let mut delta = 0isize;
+
+        let n = order.len();
+        let mut eval = |idx: usize| -> usize {
+            let mut cost = 0;
+            let mut cur = if idx == 0 {
+                (0, 0)
+            } else {
+                let prev = order[idx - 1];
+                let (far, _, _) = pair_list[prev];
+                far
+            };
+            let (far, _, _) = pair_list[order[idx]];
+            cost += dist(cur, far);
+            cur = far;
+            let (_, near, _) = pair_list[order[idx]];
+            cost += dist(cur, near);
+            cost
+        };
+
+        let before = eval(i) + eval(j);
+        let mut new_order = order.clone();
+        new_order.swap(i, j);
+        let after = eval(i) + eval(j);
+
+        delta = after as isize - before as isize;
+        delta
+    }
+
+    fn ans(&self) {
+        println!("{}", self.ops.iter().join(" "));
+    }
+
+    fn score(&self) -> usize {
+        let n = self.input.n;
+        let mut move_cnt = 0;
+        for &c in self.ops.iter() {
+            if c != 'Z' && c != 'X' {
+                move_cnt += 1;
+            }
+        }
+        eprintln!("n: {}, x: {}, move_cnt: {}", n, self.x, move_cnt);
+        if self.x == 0 {
+            n*n + 2*n*n*n - move_cnt
+        } else {
+            n*n - self.x
+        }
+        
+    }
+
+    fn result(&self) {
+        eprintln!("{{ \"score\": {} }}", self.score());
+    }
+}
+
+fn main() {
+    let input = Input::parse_input();
+    let mut solver = Solver::new(&input);
+
+    solver.solve();
+
+    solver.ans();
+    solver.result();
+}
