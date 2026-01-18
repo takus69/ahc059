@@ -1,8 +1,9 @@
 use proconio::input;
 use itertools::Itertools;
-use std::collections::{HashMap, VecDeque};
-use rand::{thread_rng, Rng};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use rand::{thread_rng, Rng, SeedableRng};
 use std::time::{Duration, Instant};
+use rand::rngs::StdRng;
 
 type Pos = (usize, usize);
 
@@ -84,7 +85,7 @@ impl Solver {
         let n = self.input.n;
 
         let board = self.input.a.clone();
-        let mut card_positions: HashMap<usize, Vec<Pos>> = HashMap::new();
+        let mut card_positions: BTreeMap<usize, Vec<Pos>> = BTreeMap::new();
         for i in 0..n {
             for j in 0..n {
                 card_positions.entry(board[i][j]).or_default().push((i, j));
@@ -98,7 +99,8 @@ impl Solver {
         }
 
         // 焼きなまし
-        let order = self.simulated_annealing(&pairs, 1.9);
+        let order = self.greedy_initial_order(&pairs);
+        let order = self.simulated_annealing(&order, &mut pairs, 1.9);
 
         // StackPlan を構築（pos1を積む、pos2を回収と固定）
         let mut plans = Vec::new();
@@ -142,14 +144,46 @@ impl Solver {
 
     }
 
-    fn simulated_annealing(&self, pairs: &[CardPair], time_limit: f64) -> Vec<usize> {
+    fn greedy_initial_order(&self, pairs: &[CardPair]) -> Vec<usize> {
+        let mut used = vec![false; pairs.len()];
+        let mut order = Vec::with_capacity(pairs.len());
+        let mut cur = (0, 0);
+
+        for _ in 0..pairs.len() {
+            let mut best_idx = None;
+            let mut best_dist = usize::MAX;
+
+            for (i, pair) in pairs.iter().enumerate() {
+                if used[i] {
+                    continue;
+                }
+                let d = dist(cur, pair.pos1); // 積む位置までの距離
+                if d < best_dist {
+                    best_dist = d;
+                    best_idx = Some(i);
+                }
+            }
+
+            let i = best_idx.unwrap();
+            used[i] = true;
+            order.push(i);
+            cur = pairs[i].pos2; // 回収位置に移動したと仮定して次の探索へ
+        }
+
+        order
+    }
+
+    fn simulated_annealing(&self, order: &Vec<usize>, pairs_input: &mut Vec<CardPair>, time_limit: f64) -> Vec<usize> {
         let start_time = Instant::now();
-        let mut rng = thread_rng();
+        let mut rng = StdRng::seed_from_u64(42);
 
-        let mut order: Vec<usize> = (0..pairs.len()).collect();
+        // let mut order: Vec<usize> = (0..pairs_input.len()).collect();
+        let mut order = order.clone();
+        let mut pairs: Vec<CardPair> = pairs_input.to_vec();
         let mut best_order = order.clone();
+        let mut best_pairs = pairs.clone();
 
-        let mut best_score = self.compute_total_distance(&order, pairs);
+        let mut best_score = self.compute_total_distance(&order, &pairs);
         let mut current_score = best_score;
 
         let t0 = 1e3_f64;
@@ -159,32 +193,156 @@ impl Solver {
         while start_time.elapsed().as_secs_f64() < time_limit {
             iter += 1;
 
-            // swap 2 indices
-            let i = rng.gen_range(0..order.len());
-            let mut j = rng.gen_range(0..order.len());
-            while j == i {
-                j = rng.gen_range(0..order.len());
-            }
+            let elapsed = start_time.elapsed().as_secs_f64();
+            let progress = elapsed / time_limit;
+            let t = t0.powf(1.0 - progress) * t1.powf(progress);
 
-            // 焼きなまし温度
-            let t = t0.powf(1.0 - start_time.elapsed().as_secs_f64() / time_limit)
-                * t1.powf(start_time.elapsed().as_secs_f64() / time_limit);
-            let delta = self.compute_swap_delta(&order, pairs, i, j);
-            let accept = delta <= 0 || rng.gen_bool((-delta as f64 / t).exp().min(1.0));
+            let mut delta = 0isize;
+            let mut action = "";
 
-            if accept {
-                order.swap(i, j);
-                current_score = (current_score as isize + delta) as usize;
-                if current_score < best_score {
-                    best_score = current_score;
-                    best_order = order.clone();
+            // ランダムに操作を選ぶ：swap or flip
+            if rng.gen_bool(0.5) {
+                // swap order[i] <-> order[j]
+                let i = rng.gen_range(0..order.len());
+                let mut j = rng.gen_range(0..order.len());
+                while j == i {
+                    j = rng.gen_range(0..order.len());
+                }
+
+                delta = self.compute_swap_delta(&order, &pairs, i, j);
+                let accept = delta <= 0 || rng.gen_bool((-delta as f64 / t).exp().min(1.0));
+
+                if accept {
+                    order.swap(i, j);
+                    current_score = (current_score as isize + delta) as usize;
+                    if current_score < best_score {
+                        eprintln!("Update swap: {} => {}", best_score, current_score);
+                        best_score = current_score;
+                        best_order = order.clone();
+                        best_pairs = pairs.clone();
+                    }
+                }
+            } else if rng.gen_bool(1.0) {
+                // --- reverse 区間 ---
+                let mut i = rng.gen_range(0..order.len());
+                let mut j = rng.gen_range(0..order.len());
+                if i > j { std::mem::swap(&mut i, &mut j); }
+
+                // before
+                let before = current_score;
+
+                // apply
+                order[i..=j].reverse();
+
+                // after
+                let after = self.compute_total_distance(&order, &pairs);
+
+                let delta = after as isize - before as isize;
+                let accept = delta <= 0 || rng.gen_bool((-delta as f64 / t).exp().min(1.0));
+
+                if accept {
+                    current_score = after;
+                    if current_score < best_score {
+                        best_score = current_score;
+                        best_order = order.clone();
+                        best_pairs = pairs.clone();
+                    }
+                } else {
+                    // rollback
+                    order[i..=j].reverse();
                 }
             } else {
-                // swapしない（元に戻す必要なし）
+                // 積む側を反転
+                let i = rng.gen_range(0..order.len());
+                let k = order[i]; // 反転対象のカード番号
+
+                // 差分前のスコア
+                let mut before = 0;
+
+                // 積むフェーズ（逆順）: i+1 → i → i-1
+                if i + 1 < order.len() {
+                    let from = pairs[order[i + 1]].pos1;
+                    let to = pairs[order[i]].pos1;
+                    before += dist(from, to);
+                }
+                if i > 0 {
+                    let from = pairs[order[i]].pos1;
+                    let to = pairs[order[i - 1]].pos1;
+                    before += dist(from, to);
+                }
+
+                // 回収フェーズ（順方向）: i-1 → i → i+1
+                if i > 0 {
+                    let from = pairs[order[i - 1]].pos2;
+                    let to = pairs[order[i]].pos2;
+                    before += dist(from, to);
+                }
+                if i + 1 < order.len() {
+                    let from = pairs[order[i]].pos2;
+                    let to = pairs[order[i + 1]].pos2;
+                    before += dist(from, to);
+                }
+
+                // 反転
+                pairs[k] = CardPair {
+                    id: pairs[k].id,
+                    pos1: pairs[k].pos2,
+                    pos2: pairs[k].pos1,
+                };
+
+                // 差分後のスコア（同じ構造で再計算！）
+                let mut after = 0;
+
+                // 積むフェーズ（逆順）
+                if i + 1 < order.len() {
+                    let from = pairs[order[i + 1]].pos1;
+                    let to = pairs[order[i]].pos1;
+                    after += dist(from, to);
+                }
+                if i > 0 {
+                    let from = pairs[order[i]].pos1;
+                    let to = pairs[order[i - 1]].pos1;
+                    after += dist(from, to);
+                }
+
+                // 回収フェーズ（順方向）
+                if i > 0 {
+                    let from = pairs[order[i - 1]].pos2;
+                    let to = pairs[order[i]].pos2;
+                    after += dist(from, to);
+                }
+                if i + 1 < order.len() {
+                    let from = pairs[order[i]].pos2;
+                    let to = pairs[order[i + 1]].pos2;
+                    after += dist(from, to);
+                }
+
+                let delta = after as isize - before as isize;
+                let accept = delta <= 0 || rng.gen_bool((-delta as f64 / t).exp().min(1.0));
+
+                if accept {
+                    current_score = (current_score as isize + delta) as usize;
+                    if current_score < best_score {
+                        eprintln!("Update flip: {} => {}", best_score, current_score);
+                        best_score = current_score;
+                        best_order = order.clone();
+                        best_pairs = pairs.clone();
+                    }
+                } else {
+                    // 差分が悪かったので元に戻す
+                    pairs[k] = CardPair {
+                        id: pairs[k].id,
+                        pos1: pairs[k].pos2,
+                        pos2: pairs[k].pos1,
+                    };
+                }
+
             }
         }
 
+        // 最良の順序とペアを反映
         eprintln!("SA iterations: {}", iter);
+        *pairs_input = best_pairs;
         best_order
     }
 
