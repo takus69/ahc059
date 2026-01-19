@@ -213,7 +213,10 @@ impl Solver {
                 let accept = delta <= 0 || rng.gen_bool((-delta as f64 / t).exp().min(1.0));
 
                 if accept {
+                    let before = self.compute_total_distance(&order, &pairs);
                     order.swap(i, j);
+                    let after = self.compute_total_distance(&order, &pairs);
+                    assert!(current_score==before);
                     current_score = (current_score as isize + delta) as usize;
                     if current_score < best_score {
                         eprintln!("Update swap: {} => {}", best_score, current_score);
@@ -232,24 +235,36 @@ impl Solver {
                 let before = current_score;
 
                 // apply
-                order[i..=j].reverse();
+                // order[i..=j].reverse();
 
                 // after
-                let after = self.compute_total_distance(&order, &pairs);
+                // let after = self.compute_total_distance(&order, &pairs);
 
-                let delta = after as isize - before as isize;
+                // let delta = after as isize - before as isize;
+                // let accept = delta <= 0 || rng.gen_bool((-delta as f64 / t).exp().min(1.0));
+
+                // delta
+                let delta = self.compute_reverse_delta(&order, &pairs, i, j);
                 let accept = delta <= 0 || rng.gen_bool((-delta as f64 / t).exp().min(1.0));
 
                 if accept {
-                    current_score = after;
+                    // apply
+                    // current_score = after;
+                    current_score = (current_score as isize + delta) as usize;
+                    order[i..=j].reverse();
                     if current_score < best_score {
+                        eprintln!("Update reverse: {} => {}", best_score, current_score);
+                        // let before = self.compute_total_distance(&order, &pairs);
                         best_score = current_score;
                         best_order = order.clone();
                         best_pairs = pairs.clone();
+                        let after = self.compute_total_distance(&order, &pairs);
+                        assert!(current_score==after, "i: {}, j: {}, diff: {}, comp: {}", i, j, current_score, after);
+
                     }
                 } else {
                     // rollback
-                    order[i..=j].reverse();
+                    // order[i..=j].reverse();
                 }
             } else {
                 // 積む側を反転
@@ -429,6 +444,53 @@ impl Solver {
             let pickup_pos = pairs[new_order[idx]].pos2;
             after += dist(cur, pickup_pos);
             cur = pickup_pos;
+        }
+
+        after as isize - before as isize
+    }
+
+    fn compute_reverse_delta(
+        &self,
+        order: &[usize],
+        pairs: &[CardPair],
+        i: usize,
+        j: usize,
+    ) -> isize {
+        let n = order.len();
+
+        // before 計算
+        let mut before = 0;
+        // 積むフェーズ（逆順）
+        let pre = if i==0 { pairs[order[i]].pos1 } else { pairs[order[i-1]].pos1 };
+        before += dist(pre, pairs[order[i]].pos1);
+        let next = if j==n-1 { (0, 0) } else { pairs[order[j+1]].pos1 };
+        before += dist(next, pairs[order[j]].pos1);
+
+        // 回収フェーズ（順方向）
+        if i == 0 {
+            before += dist(pairs[order[i]].pos2, pairs[order[i]].pos1);
+        } else {
+            before += dist(pairs[order[i]].pos2, pairs[order[i-1]].pos2);
+        }
+        if j < n-1 {
+            before += dist(pairs[order[j]].pos2, pairs[order[j+1]].pos2);
+        }
+
+        let mut after = 0;
+        // 積むフェーズ（逆順）
+        if i > 0 {
+            after += dist(pre, pairs[order[j]].pos1);
+        }
+        after += dist(next, pairs[order[i]].pos1);
+
+        // 回収フェーズ（順方向）
+        if i == 0 {
+            after += dist(pairs[order[j]].pos2, pairs[order[j]].pos1);
+        } else {
+            after += dist(pairs[order[j]].pos2, pairs[order[i-1]].pos2);
+        }
+        if j < n-1 {
+            after += dist(pairs[order[i]].pos2, pairs[order[j+1]].pos2);
         }
 
         after as isize - before as isize
