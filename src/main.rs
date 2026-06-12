@@ -200,8 +200,10 @@ impl Solver {
             let mut delta = 0isize;
             let mut action = "";
 
-            // ランダムに操作を選ぶ：swap or flip
-            if rng.gen_bool(0.5) {
+            // ランダムに操作を選ぶ：swap or reverse or flip
+            let r: f64 = rng.gen_range(0.0..1.0);
+            let threshold = [0.5, 1.0];
+            if r < threshold[0] {
                 // swap order[i] <-> order[j]
                 let i = rng.gen_range(0..order.len());
                 let mut j = rng.gen_range(0..order.len());
@@ -215,7 +217,6 @@ impl Solver {
                 if accept {
                     let before = self.compute_total_distance(&order, &pairs);
                     order.swap(i, j);
-                    let after = self.compute_total_distance(&order, &pairs);
                     assert!(current_score==before);
                     current_score = (current_score as isize + delta) as usize;
                     if current_score < best_score {
@@ -225,23 +226,11 @@ impl Solver {
                         best_pairs = pairs.clone();
                     }
                 }
-            } else if rng.gen_bool(1.0) {
+            } else if r < threshold[1] {
                 // --- reverse 区間 ---
                 let mut i = rng.gen_range(0..order.len());
                 let mut j = rng.gen_range(0..order.len());
                 if i > j { std::mem::swap(&mut i, &mut j); }
-
-                // before
-                let before = current_score;
-
-                // apply
-                // order[i..=j].reverse();
-
-                // after
-                // let after = self.compute_total_distance(&order, &pairs);
-
-                // let delta = after as isize - before as isize;
-                // let accept = delta <= 0 || rng.gen_bool((-delta as f64 / t).exp().min(1.0));
 
                 // delta
                 let delta = self.compute_reverse_delta(&order, &pairs, i, j);
@@ -249,12 +238,10 @@ impl Solver {
 
                 if accept {
                     // apply
-                    // current_score = after;
                     current_score = (current_score as isize + delta) as usize;
                     order[i..=j].reverse();
                     if current_score < best_score {
                         eprintln!("Update reverse: {} => {}", best_score, current_score);
-                        // let before = self.compute_total_distance(&order, &pairs);
                         best_score = current_score;
                         best_order = order.clone();
                         best_pairs = pairs.clone();
@@ -275,16 +262,12 @@ impl Solver {
                 let mut before = 0;
 
                 // 積むフェーズ（逆順）: i+1 → i → i-1
-                if i + 1 < order.len() {
-                    let from = pairs[order[i + 1]].pos1;
-                    let to = pairs[order[i]].pos1;
-                    before += dist(from, to);
-                }
-                if i > 0 {
-                    let from = pairs[order[i]].pos1;
-                    let to = pairs[order[i - 1]].pos1;
-                    before += dist(from, to);
-                }
+                let to = pairs[order[i]].pos1;
+                let from = if i+1 < order.len() { pairs[order[i + 1]].pos1 } else { (0, 0) };
+                before += dist(from, to);
+                let to = if i > 0 { pairs[order[i - 1]].pos1 } else { pairs[order[i]].pos2 };
+                let from = pairs[order[i]].pos1;
+                before += dist(from, to);
 
                 // 回収フェーズ（順方向）: i-1 → i → i+1
                 if i > 0 {
@@ -298,36 +281,25 @@ impl Solver {
                     before += dist(from, to);
                 }
 
-                // 反転
-                pairs[k] = CardPair {
-                    id: pairs[k].id,
-                    pos1: pairs[k].pos2,
-                    pos2: pairs[k].pos1,
-                };
-
                 // 差分後のスコア（同じ構造で再計算！）
                 let mut after = 0;
 
                 // 積むフェーズ（逆順）
-                if i + 1 < order.len() {
-                    let from = pairs[order[i + 1]].pos1;
-                    let to = pairs[order[i]].pos1;
-                    after += dist(from, to);
-                }
-                if i > 0 {
-                    let from = pairs[order[i]].pos1;
-                    let to = pairs[order[i - 1]].pos1;
-                    after += dist(from, to);
-                }
+                let to = pairs[order[i]].pos2;
+                let from = if i+1 < order.len() { pairs[order[i + 1]].pos1 } else { (0, 0) };
+                after += dist(from, to);
+                let to = if i > 0 { pairs[order[i - 1]].pos1 } else { pairs[order[i]].pos1 };
+                let from = pairs[order[i]].pos2;
+                after += dist(from, to);
 
                 // 回収フェーズ（順方向）
                 if i > 0 {
                     let from = pairs[order[i - 1]].pos2;
-                    let to = pairs[order[i]].pos2;
+                    let to = pairs[order[i]].pos1;
                     after += dist(from, to);
                 }
                 if i + 1 < order.len() {
-                    let from = pairs[order[i]].pos2;
+                    let from = pairs[order[i]].pos1;
                     let to = pairs[order[i + 1]].pos2;
                     after += dist(from, to);
                 }
@@ -337,19 +309,18 @@ impl Solver {
 
                 if accept {
                     current_score = (current_score as isize + delta) as usize;
+                    // 反転
+                    pairs[k] = CardPair {
+                        id: pairs[k].id,
+                        pos1: pairs[k].pos2,
+                        pos2: pairs[k].pos1,
+                    };
                     if current_score < best_score {
                         eprintln!("Update flip: {} => {}", best_score, current_score);
                         best_score = current_score;
                         best_order = order.clone();
                         best_pairs = pairs.clone();
                     }
-                } else {
-                    // 差分が悪かったので元に戻す
-                    pairs[k] = CardPair {
-                        id: pairs[k].id,
-                        pos1: pairs[k].pos2,
-                        pos2: pairs[k].pos1,
-                    };
                 }
 
             }
